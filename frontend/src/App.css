@@ -1,0 +1,135 @@
+/**
+ * SEFS Dashboard Custom Styles
+ * Professional olive green theme
+ */
+
+/* React Flow custom styles */
+.react-flow {
+  background-color: #F8F9F5 !important;
+}
+
+.react-flow__node {
+  transition: all 0.3s ease-in-out;
+}
+
+.react-flow__node:hover {
+  transform: scale(1.03);
+}
+
+.react-flow__edge-path {
+  stroke: rgba(125, 150, 69, 0.2) !important;
+  stroke-width: 1.5px !important;
+}
+
+.react-flow__edge.animated .react-flow__edge-path {
+  stroke-dasharray: 5;
+  animation: dashdraw 0.5s linear infinite;
+}
+
+@keyframes dashdraw {
+  to {
+    stroke-dashoffset: -10;
+  }
+}
+
+/* File node styles */
+.file-node {
+  @apply bg-white border-2 rounded-lg p-3 min-w-[120px] max-w-[160px];
+  @apply shadow-sm transition-all duration-200 cursor-pointer;
+}
+
+.file-node:hover {
+  @apply shadow-md;
+  transform: translateY(-2px);
+}
+
+.file-node-icon {
+  @apply text-center mb-2;
+}
+
+.file-node-name {
+  @apply text-sm font-medium text-neutral-900 text-center truncate mb-1;
+}
+
+.file-node-cluster {
+  @apply text-xs font-medium text-center uppercase tracking-wider;
+}
+
+/* Tooltip */
+.node-tooltip {
+  @apply absolute top-full left-1/2 -translate-x-1/2 mt-2;
+  @apply bg-white border border-neutral-200 rounded-lg shadow-lg p-3;
+  @apply min-w-[200px] max-w-[280px] z-50;
+  animation: fadeIn 0.15s ease-out;
+  pointer-events: none;
+}
+
+.tooltip-row {
+  @apply flex justify-between items-start gap-3 text-sm mb-1.5;
+}
+
+.tooltip-label {
+  @apply text-neutral-500 font-medium flex-shrink-0;
+}
+
+.tooltip-value {
+  @apply text-neutral-900 font-medium text-right truncate;
+}
+
+/* Cluster background */
+.cluster-bg {
+  @apply border-2 border-dashed rounded-2xl;
+  pointer-events: none;
+}
+
+.cluster-label {
+  @apply absolute top-2 left-1/2 -translate-x-1/2;
+  @apply text-xs font-bold uppercase tracking-wide px-3 py-1.5 rounded-full;
+  @apply bg-white border shadow-sm;
+}
+
+/* Processing indicator pulse */
+.processing-pulse {
+  @apply inline-block w-2 h-2 rounded-full;
+  animation: pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes pulse {
+
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.5;
+    transform: scale(1.1);
+  }
+}
+
+/* Status dot animation */
+.status-dot {
+  @apply inline-block w-2 h-2 rounded-full;
+}
+
+.status-dot.connected {
+  @apply bg-success-600;
+  animation: pulse-slow 2s ease-in-out infinite;
+}
+
+.status-dot.disconnected {
+  @apply bg-error-600;
+}
+
+@keyframes pulse-slow {
+
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.6;
+  }
+}
