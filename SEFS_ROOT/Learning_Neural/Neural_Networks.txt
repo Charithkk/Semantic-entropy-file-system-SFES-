@@ -1,0 +1,2 @@
+﻿Neural Network Architecture
+Neural networks consist of interconnected nodes in layers. Components include input layer, hidden layers, output layer, activation functions, weights and biases.

@@ -6,7 +6,7 @@ Responsible for creating semantic folders and moving files into them.
 import os
 import shutil
 from pathlib import Path
-from typing import Dict, Set
+from typing import Dict, Set, Optional, List
 from config import Config
 
 
@@ -18,11 +18,14 @@ class FolderAgent:
         1. Creates folders named after cluster labels
         2. Moves files into their assigned cluster folder
         3. Cleans up empty folders
+        4. Respects pinned files and manual overrides
     """
 
-    def __init__(self):
+    def __init__(self, conflict_service=None):
         self._managed_folders: Set[str] = set()
         self._move_in_progress: Set[str] = set()  # Paths currently being moved
+        self.conflict_service = conflict_service
+        self.pending_moves: List[dict] = []  # Moves that need confirmation
         print("[FOLDER_AGENT] Initialized")
 
     @property
@@ -79,7 +82,20 @@ class FolderAgent:
             if norm_current == norm_target:
                 print(f"[FOLDER_AGENT] Skipping {file_name} (Already in {os.path.basename(norm_target)})")
                 continue
-
+            # Check for conflicts if conflict service is available
+            if self.conflict_service:
+                can_move, reason = self.conflict_service.can_auto_move(file_path, target_dir)
+                if not can_move:
+                    print(f"[FOLDER_AGENT] ⚠️  Cannot auto-move {file_name}: {reason}")
+                    # Add to pending moves for user confirmation
+                    self.pending_moves.append({
+                        "file_path": file_path,
+                        "from_folder": norm_current,
+                        "to_folder": norm_target,
+                        "reason": reason,
+                        "file_name": file_name
+                    })
+                    continue
             print(f"[FOLDER_AGENT] Plan: Move {file_name} from {os.path.basename(norm_current)} -> {os.path.basename(norm_target)}")
 
             # Skip if target already exists (avoid overwrite)

@@ -8,6 +8,8 @@ import { Toaster, toast } from "sonner";
 import { RefreshCw, Activity, Folder, FileText, Clock, Play, ChevronLeft, ChevronRight } from "lucide-react";
 import SemanticGraph from "./components/SemanticGraph";
 import FolderTree from "./components/FolderTree";
+import VisualizationSwitcher, { type VisualizationMode } from "./components/VisualizationSwitcher";
+import ClusterLegend from './components/ClusterLegend';
 import { sefsWebSocket } from "./services/websocket";
 import type { SEFSState } from "./types/file";
 import "./App.css";
@@ -26,6 +28,7 @@ function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isConnected, setIsConnected] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [visualizationMode, setVisualizationMode] = useState<VisualizationMode>('2D');
 
   useEffect(() => {
     sefsWebSocket.connect(
@@ -66,8 +69,18 @@ function App() {
       }
     }, 30000);
 
+    // Listen for rescan events from drag-drop operations
+    const handleRescanEvent = () => {
+      console.log('[APP] Rescan requested after file move');
+      setIsProcessing(true);
+      sefsWebSocket.requestRescan();
+    };
+
+    window.addEventListener('sefs-rescan', handleRescanEvent);
+
     return () => {
       clearInterval(pingInterval);
+      window.removeEventListener('sefs-rescan', handleRescanEvent);
       sefsWebSocket.disconnect();
     };
   }, [showLiveUpdates]); // Dependency ensures callback uses latest flag
@@ -207,18 +220,23 @@ function App() {
           <>
             {/* Left Panel: Folder Tree Sidebar (Collapsible) */}
             <aside
-              className={`transition-all duration-300 ease-in-out flex-shrink-0 shadow-md overflow-hidden bg-white border-r border-olive-200 ${isSidebarOpen ? 'w-[280px] opacity-100' : 'w-0 opacity-0 border-none'
-                }`}
+              className={`transition-all duration-300 ease-in-out flex-shrink-0 shadow-md overflow-hidden bg-white border-r border-olive-200 ${
+                isSidebarOpen ? 'w-[280px] opacity-100' : 'w-0 opacity-0 border-none'
+              }`}
             >
               <div className="w-[280px] h-full">
-                <FolderTree files={state.files} clusters={state.clusters} />
+                <FolderTree files={state.files} />
               </div>
             </aside>
 
             {/* Right Panel: Graph Visualization */}
-            <div className="flex-1 bg-olive-50">
+            <div className="flex-1 bg-olive-50 relative">
               {state.total_files > 0 ? (
-                <SemanticGraph files={state.files} clusters={state.clusters} />
+                <>
+                  <SemanticGraph files={state.files} clusters={state.clusters} mode={visualizationMode} />
+                  <VisualizationSwitcher mode={visualizationMode} onModeChange={setVisualizationMode} />
+                  <ClusterLegend clusters={state.clusters} />
+                </>
               ) : (
                 <div className="h-full flex flex-col items-center justify-center p-8">
                   <div className="max-w-lg text-center">
@@ -262,19 +280,6 @@ function App() {
           </div>
         )}
       </main>
-
-      {/* Footer */}
-      <footer className="bg-white border-t border-olive-200 px-6 py-2.5 shadow-sm">
-        <div className="flex items-center justify-between text-xs text-neutral-600">
-          <div className="flex items-center gap-2">
-            <Activity className="w-3.5 h-3.5 text-primary-600" />
-            <span className="font-medium">Powered by Semantic Embeddings • UMAP • Clustering</span>
-          </div>
-          <div>
-            <span>Built with FastAPI • React Flow • sentence-transformers</span>
-          </div>
-        </div>
-      </footer>
     </div>
   );
 }

@@ -1,0 +1,2 @@
+﻿AI Ethics Guidelines
+Ethical AI principles include fairness, transparency, privacy, accountability, and safety. Organizations must establish ethical frameworks for responsible AI development.

@@ -1,0 +1,2 @@
+﻿Machine Learning Basics
+Machine learning enables systems to learn from experience. Key concepts include supervised learning, unsupervised learning, reinforcement learning, neural networks, and deep learning.

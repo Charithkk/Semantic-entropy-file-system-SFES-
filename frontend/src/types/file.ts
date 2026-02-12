@@ -12,9 +12,13 @@ export interface FileMetadata {
   cluster_name: string;
   x: number;
   y: number;
+  z: number;
   extension: string;
   size_bytes: number;
   text_preview: string;
+  is_pinned: boolean;
+  pinned_folder: string;
+  bookmarks: string[];
 }
 
 export interface ClusterInfo {

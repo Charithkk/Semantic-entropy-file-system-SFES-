@@ -1,25 +1,36 @@
 /**
  * SEFS Semantic Graph Component
  * Professional visualization with lucide-react icons
+ * Enhanced with drag-and-drop file movement
  */
 
 import React, { useCallback, useMemo, useState } from "react";
-import { FileText, File } from "lucide-react";
+import { FileText, File, Folder, Bookmark } from "lucide-react";
 import {
     ReactFlow,
     Background,
     Handle,
     Position,
+    useReactFlow,
 } from "@xyflow/react";
 import type { Node, NodeProps } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import type { FileMetadata, ClusterInfo } from "../types/file";
 import { getClusterColor } from "../types/file";
+import type { VisualizationMode } from "./VisualizationSwitcher";
+import ThreeDView from "./ThreeDView";
+import ForceDirectedGraph from "./ForceDirectedGraph";
+import HeatmapMatrix from "./HeatmapMatrix";
 
 interface SemanticGraphProps {
     files: FileMetadata[];
     clusters: ClusterInfo[];
+    mode: VisualizationMode;
 }
+
+// Global drag state
+let draggedNode: { id: string; type: string; filePath: string; fileName: string } | null = null;
+let dropTargetFolder: string | null = null;
 
 interface FileNodeData {
     label: string;
@@ -28,10 +39,11 @@ interface FileNodeData {
     [key: string]: unknown;
 }
 
-function FileNode({ data }: NodeProps<Node<FileNodeData>>) {
+function FileNode({ data, id }: NodeProps<Node<FileNodeData>>) {
     const meta = data.metadata as FileMetadata;
     const color = data.clusterColor as string;
     const [showTooltip, setShowTooltip] = useState(false);
+    const [isDragging, setIsDragging] = useState(false);
 
     const getFileIconInfo = (ext: string) => {
         const extension = ext.toLowerCase();
@@ -43,10 +55,37 @@ function FileNode({ data }: NodeProps<Node<FileNodeData>>) {
 
     const { Icon: FileIcon, color: iconColor, label: typeLabel, bg: iconBg } = getFileIconInfo(meta.extension);
 
+    const handleDragStart = (e: React.DragEvent) => {
+        e.stopPropagation();
+        setIsDragging(true);
+        draggedNode = {
+            id: id as string,
+            type: 'file',
+            filePath: meta.file_path,
+            fileName: meta.file_name
+        };
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', meta.file_path);
+    };
+
+    const handleDragEnd = () => {
+        setIsDragging(false);
+        draggedNode = null;
+        dropTargetFolder = null;
+    };
+
     return (
         <div
-            className="file-node group bg-white border border-neutral-200 rounded-lg p-3 shadow-sm hover:shadow-md transition-all w-40 overflow-hidden relative"
-            style={{ borderTop: `3px solid ${color}` }}
+            className="file-node group bg-white border border-neutral-200 rounded-lg p-3 shadow-sm hover:shadow-md transition-all overflow-hidden relative"
+            style={{ 
+                borderTop: `3px solid ${color}`, 
+                width: '160px',
+                opacity: isDragging ? 0.5 : 1,
+                cursor: 'grab'
+            }}
+            draggable={true}
+            onDragStart={handleDragStart}
+            onDragEnd={handleDragEnd}
             onMouseEnter={() => setShowTooltip(true)}
             onMouseLeave={() => setShowTooltip(false)}
         >
@@ -76,6 +115,16 @@ function FileNode({ data }: NodeProps<Node<FileNodeData>>) {
                 {meta.cluster_name}
             </div>
 
+            {/* Bookmark indicators */}
+            {meta.bookmarks && meta.bookmarks.length > 0 && (
+                <div className="mt-1 flex items-center gap-1">
+                    <Bookmark className="w-3 h-3 text-amber-500" fill="currentColor" />
+                    <span className="text-[9px] text-amber-600 font-medium">
+                        {meta.bookmarks.length} bookmark{meta.bookmarks.length > 1 ? 's' : ''}
+                    </span>
+                </div>
+            )}
+
             {showTooltip && (
                 <div className="node-tooltip" style={{ borderColor: color }}>
                     <div className="tooltip-row">
@@ -90,6 +139,12 @@ function FileNode({ data }: NodeProps<Node<FileNodeData>>) {
                         <span className="tooltip-label">Folder:</span>
                         <span className="tooltip-value">{meta.current_folder}</span>
                     </div>
+                    {meta.bookmarks && meta.bookmarks.length > 0 && (
+                        <div className="tooltip-row">
+                            <span className="tooltip-label">Bookmarks:</span>
+                            <span className="tooltip-value">{meta.bookmarks.join(', ')}</span>
+                        </div>
+                    )}
                     <div className="text-xs text-primary-600 mt-2 text-center font-medium">
                         Click to open
                     </div>
@@ -108,20 +163,98 @@ interface ClusterBgData {
     label: string;
     color: string;
     fileCount: number;
+    folderPath?: string;
     [key: string]: unknown;
 }
 
-function ClusterBackground({ data }: NodeProps<Node<ClusterBgData>>) {
+function ClusterBackground({ data, id }: NodeProps<Node<ClusterBgData>>) {
     const color = data.color as string;
     const label = data.label as string;
+    const folderPath = data.folderPath as string | undefined;
+    const [isDropTarget, setIsDropTarget] = useState(false);
+
+    const handleDragOver = (e: React.DragEvent) => {
+        if (draggedNode && folderPath) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.dataTransfer.dropEffect = 'move';
+            setIsDropTarget(true);
+            dropTargetFolder = label;
+        }
+    };
+
+    const handleDragLeave = (e: React.DragEvent) => {
+        e.stopPropagation();
+        setIsDropTarget(false);
+        if (dropTargetFolder === label) {
+            dropTargetFolder = null;
+        }
+    };
+
+    const handleDrop = async (e: React.DragEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDropTarget(false);
+
+        if (!draggedNode || !folderPath) return;
+
+        const sourceFile = draggedNode.filePath;
+        const targetFolder = label;
+
+        console.log(`[DRAG-DROP] Moving ${draggedNode.fileName} to ${targetFolder}`);
+
+        try {
+            const response = await fetch('http://localhost:8000/api/move-file', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    file_path: sourceFile,
+                    target_folder: targetFolder
+                })
+            });
+
+            const result = await response.json();
+            
+            if (result.success) {
+                console.log('[DRAG-DROP] Move successful, requesting state refresh...');
+                // Request a rescan via WebSocket to refresh the UI
+                window.dispatchEvent(new CustomEvent('sefs-rescan'));
+            } else {
+                console.error('[DRAG-DROP] Move failed:', result.error);
+                alert(`Failed to move file: ${result.error}`);
+            }
+        } catch (error) {
+            console.error('[DRAG-DROP] Error moving file:', error);
+            alert('Error moving file. Check console for details.');
+        }
+
+        draggedNode = null;
+        dropTargetFolder = null;
+    };
 
     return (
-        <div className="cluster-bg group" style={{ borderColor: color, backgroundColor: `${color}05` }}>
+        <div 
+            className="cluster-bg group" 
+            style={{ 
+                borderColor: isDropTarget ? '#10b981' : color, 
+                backgroundColor: isDropTarget ? '#d1fae540' : `${color}05`,
+                borderWidth: isDropTarget ? '3px' : '1px',
+                transition: 'all 0.2s ease'
+            }}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+        >
             <div
                 className="cluster-label transition-all duration-300 group-hover:scale-105 group-hover:bg-white group-hover:shadow-md"
-                style={{ borderColor: color, color, backgroundColor: `${color}15` }}
+                style={{ 
+                    borderColor: isDropTarget ? '#10b981' : color, 
+                    color: isDropTarget ? '#10b981' : color, 
+                    backgroundColor: isDropTarget ? '#d1fae520' : `${color}15`,
+                    fontWeight: isDropTarget ? 'bold' : 'normal'
+                }}
             >
-                {label}
+                {isDropTarget ? '📁 Drop here' : label}
             </div>
         </div>
     );
@@ -132,7 +265,7 @@ const nodeTypes = {
     clusterBg: ClusterBackground,
 };
 
-const SemanticGraph: React.FC<SemanticGraphProps> = ({ files, clusters }) => {
+const SemanticGraph: React.FC<SemanticGraphProps> = ({ files, clusters, mode }) => {
     const nodes = useMemo(() => {
         const result: Node[] = [];
 
@@ -146,72 +279,254 @@ const SemanticGraph: React.FC<SemanticGraphProps> = ({ files, clusters }) => {
             folderGroups.get(folder)!.push(f);
         });
 
-        // 2. Layout generic constants
-        const FOLDER_WIDTH = 250;
-        const PADDING = 20;
-        const SPACING = 40;
-        const COLUMNS = 3;
+        // 2. Layout based on visualization mode
+        if (mode === '2D') {
+            // 2D Grid Layout (current implementation)
+            const FILE_WIDTH = 160;
+            const FILE_SPACING = 12;
+            const FOLDER_PADDING = 20;
+            const filesPerRow = 4;
+            const FOLDER_WIDTH = (FILE_WIDTH * filesPerRow) + (FILE_SPACING * (filesPerRow - 1)) + (FOLDER_PADDING * 2);
+            const COLUMNS = 2;
+            const FOLDER_SPACING = 30;
 
-        // 3. Create Folder Nodes and File Nodes
-        Array.from(folderGroups.entries()).forEach(([folderName, folderFiles], folderIndex) => {
-            // Calculate Folder Position (Grid Layout)
-            const col = folderIndex % COLUMNS;
-            const row = Math.floor(folderIndex / COLUMNS);
+            Array.from(folderGroups.entries()).forEach(([folderName, folderFiles], folderIndex) => {
+                const col = folderIndex % COLUMNS;
+                const row = Math.floor(folderIndex / COLUMNS);
+                const rowsInFolder = Math.ceil(folderFiles.length / filesPerRow);
+                const folderHeight = Math.max(120, rowsInFolder * 90 + 70);
+                const folderX = col * (FOLDER_WIDTH + FOLDER_SPACING);
+                const folderY = row * (folderHeight + FOLDER_SPACING);
 
-            // Calculate height based on file count
-            const filesPerRow = 2; // Two files per row inside folder
-            const rowsInFolder = Math.ceil(folderFiles.length / filesPerRow);
-            const folderHeight = Math.max(100, rowsInFolder * 80 + 60); // Header + rows
+                // Folder background
+                result.push({
+                    id: `folder-${folderName}`,
+                    type: "clusterBg",
+                    position: { x: folderX, y: folderY },
+                    data: {
+                        label: folderName,
+                        color: "#7D9645",
+                        fileCount: folderFiles.length,
+                        folderPath: folderName,
+                    },
+                    style: { width: FOLDER_WIDTH, height: folderHeight, zIndex: -1 },
+                    draggable: false,
+                    selectable: false,
+                });
 
-            const folderX = col * (FOLDER_WIDTH + SPACING);
-            const folderY = row * 400; // Fixed row height for simplicity (or dynamic)
+                // Files inside folder
+                folderFiles.forEach((file, fileIdx) => {
+                    const semanticColor = getClusterColor(file.cluster_label);
+                    const fCol = fileIdx % filesPerRow;
+                    const fRow = Math.floor(fileIdx / filesPerRow);
+                    const fileX = folderX + FOLDER_PADDING + (fCol * (FILE_WIDTH + FILE_SPACING));
+                    const fileY = folderY + 60 + (fRow * 90);
 
-            // Create Folder Background Node
+                    result.push({
+                        id: file.file_path,
+                        type: "fileNode",
+                        position: { x: fileX, y: fileY },
+                        data: {
+                            label: file.file_name,
+                            metadata: file,
+                            clusterColor: semanticColor,
+                        },
+                        style: { zIndex: 10 }
+                    });
+                });
+            });
+        } else if (mode === '3D') {
+            // 3D Layered Layout with depth effect
+            const FILE_WIDTH = 160;
+            const FILE_SPACING = 20;
+            const FOLDER_PADDING = 30;
+            const filesPerRow = 3;
+            const FOLDER_WIDTH = (FILE_WIDTH * filesPerRow) + (FILE_SPACING * (filesPerRow - 1)) + (FOLDER_PADDING * 2);
+            const DEPTH_OFFSET = 40; // Z-axis simulation
+
+            Array.from(folderGroups.entries()).forEach(([folderName, folderFiles], folderIndex) => {
+                const depthLayer = folderIndex % 3; // Create 3 depth layers
+                const col = Math.floor(folderIndex / 3) % 2;
+                const row = Math.floor(folderIndex / 6);
+                
+                const rowsInFolder = Math.ceil(folderFiles.length / filesPerRow);
+                const folderHeight = Math.max(140, rowsInFolder * 100 + 80);
+                
+                // Apply depth offset for 3D effect
+                const folderX = col * (FOLDER_WIDTH + 60) + (depthLayer * DEPTH_OFFSET);
+                const folderY = row * (folderHeight + 60) + (depthLayer * DEPTH_OFFSET);
+                const scale = 1 - (depthLayer * 0.1); // Smaller for further layers
+
+                // Folder background with 3D effect
+                result.push({
+                    id: `folder-${folderName}`,
+                    type: "clusterBg",
+                    position: { x: folderX, y: folderY },
+                    data: {
+                        label: folderName,
+                        color: "#7D9645",
+                        fileCount: folderFiles.length,
+                        folderPath: folderName,
+                    },
+                    style: { 
+                        width: FOLDER_WIDTH * scale, 
+                        height: folderHeight * scale, 
+                        zIndex: -depthLayer,
+                        opacity: 1 - (depthLayer * 0.15),
+                        transform: `scale(${scale})`,
+                    },
+                    draggable: false,
+                    selectable: false,
+                });
+
+                // Files with 3D depth
+                folderFiles.forEach((file, fileIdx) => {
+                    const semanticColor = getClusterColor(file.cluster_label);
+                    const fCol = fileIdx % filesPerRow;
+                    const fRow = Math.floor(fileIdx / filesPerRow);
+                    const fileX = folderX + FOLDER_PADDING + (fCol * (FILE_WIDTH + FILE_SPACING)) * scale;
+                    const fileY = folderY + 70 * scale + (fRow * 100 * scale);
+
+                    result.push({
+                        id: file.file_path,
+                        type: "fileNode",
+                        position: { x: fileX, y: fileY },
+                        data: {
+                            label: file.file_name,
+                            metadata: file,
+                            clusterColor: semanticColor,
+                        },
+                        style: { 
+                            zIndex: 10 - depthLayer,
+                            opacity: 1 - (depthLayer * 0.1),
+                            transform: `scale(${scale})`,
+                        }
+                    });
+                });
+            });
+        } else if (mode === 'Tree') {
+            // Tree/Hierarchy Layout with SEFS_ROOT as root
+            const NODE_WIDTH = 200;
+            const LEVEL_HEIGHT = 180;
+            const SIBLING_SPACING = 40;
+            const ROOT_HEIGHT = 100;
+            
+            // Add SEFS_ROOT as root node
             result.push({
-                id: `folder-${folderName}`,
-                type: "clusterBg", // Reusing the style for now, acting as folder container
-                position: { x: folderX, y: folderY },
+                id: 'root-sefs',
+                type: "clusterBg",
+                position: { x: 400, y: 20 },
                 data: {
-                    label: folderName, // Cleaner label
-                    color: "#7D9645", // Standard Olive for folder structure
-                    fileCount: folderFiles.length,
+                    label: "SEFS_ROOT",
+                    color: "#3b82f6",
+                    fileCount: files.length,
                 },
-                style: { width: FOLDER_WIDTH, height: folderHeight, zIndex: -1 },
+                style: { 
+                    width: 280, 
+                    height: 80, 
+                    zIndex: 1,
+                    background: 'linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%)',
+                    border: '2px solid #60a5fa',
+                    borderRadius: '12px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center'
+                },
                 draggable: false,
                 selectable: false,
             });
 
-            // Place Files inside this Folder
-            folderFiles.forEach((file, fileIdx) => {
-                // Semantic Color (The "Truth")
-                const semanticColor = getClusterColor(file.cluster_label);
-
-                // Grid layout inside folder
-                const fCol = fileIdx % filesPerRow;
-                const fRow = Math.floor(fileIdx / filesPerRow);
-
-                const fileX = folderX + PADDING + (fCol * 100); // 100px width per file slot
-                const fileY = folderY + 50 + (fRow * 80);      // Start below header
-
+            let currentX = 50;
+            Array.from(folderGroups.entries()).forEach(([folderName, folderFiles], folderIndex) => {
+                const folderWidth = Math.max(NODE_WIDTH, folderFiles.length * 180);
+                const folderY = ROOT_HEIGHT + 50;
+                
+                // Folder at second level
                 result.push({
-                    id: file.file_path, // Stable ID
-                    type: "fileNode",
-                    position: { x: fileX, y: fileY },
+                    id: `folder-${folderName}`,
+                    type: "clusterBg",
+                    position: { x: currentX, y: folderY },
                     data: {
-                        label: file.file_name,
-                        metadata: file,
-                        clusterColor: semanticColor, // Color reveals semantic identity
+                        label: folderName,
+                        color: "#7D9645",
+                        fileCount: folderFiles.length,
+                        folderPath: folderName,
                     },
-                    style: { zIndex: 10 }
+                    style: { width: NODE_WIDTH, height: 80, zIndex: 1 },
+                    draggable: false,
+                    selectable: false,
+                });
+
+                // Files below folder in tree structure
+                folderFiles.forEach((file, fileIdx) => {
+                    const semanticColor = getClusterColor(file.cluster_label);
+                    const fileX = currentX + (fileIdx * (NODE_WIDTH + 20)) - ((folderFiles.length - 1) * (NODE_WIDTH + 20) / 2);
+                    const fileY = folderY + LEVEL_HEIGHT;
+
+                    result.push({
+                        id: file.file_path,
+                        type: "fileNode",
+                        position: { x: fileX, y: fileY },
+                        data: {
+                            label: file.file_name,
+                            metadata: file,
+                            clusterColor: semanticColor,
+                        },
+                        style: { zIndex: 10 }
+                    });
+                });
+
+                currentX += folderWidth + SIBLING_SPACING;
+            });
+        }
+
+        return result;
+    }, [files, clusters, mode]);
+
+    // Generate edges for Tree mode (hierarchical connections)
+    const edges = useMemo(() => {
+        if (mode !== 'Tree') return [];
+
+        const result: any[] = [];
+        
+        // Group files by folder
+        const folderGroups = new Map<string, FileMetadata[]>();
+        files.forEach(f => {
+            const folder = f.current_folder || 'SEFS_ROOT';
+            if (!folderGroups.has(folder)) {
+                folderGroups.set(folder, []);
+            }
+            folderGroups.get(folder)!.push(f);
+        });
+
+        // Create edges from root to folders
+        folderGroups.forEach((_, folderName) => {
+            result.push({
+                id: `edge-root-${folderName}`,
+                source: 'root-sefs',
+                target: `folder-${folderName}`,
+                type: 'smoothstep',
+                animated: false,
+                style: { stroke: '#60a5fa', strokeWidth: 2 }
+            });
+        });
+
+        // Create edges from folders to files
+        folderGroups.forEach((folderFiles, folderName) => {
+            folderFiles.forEach(file => {
+                result.push({
+                    id: `edge-folder-${file.file_path}`,
+                    source: `folder-${folderName}`,
+                    target: file.file_path,
+                    type: 'smoothstep',
+                    animated: false,
+                    style: { stroke: '#7D9645', strokeWidth: 1.5 }
                 });
             });
         });
 
         return result;
-    }, [files, clusters]);
-
-    // Graph no longer needs semantic edges for "folder view", removing them to reduce clutter
-    const edges = useMemo(() => [], []);
+    }, [files, mode]);
 
     const [confirmFile, setConfirmFile] = useState<FileMetadata | null>(null);
     const [previewFile, setPreviewFile] = useState<FileMetadata | null>(null);
@@ -254,8 +569,34 @@ const SemanticGraph: React.FC<SemanticGraphProps> = ({ files, clusters }) => {
         console.log("[GRAPH] React Flow initialized");
     }, []);
 
+    // For 3D and Force modes, use special renderers
+    if (mode === '3D') {
+        return (
+            <div className="h-full w-full relative">
+                <ThreeDView files={files} />
+            </div>
+        );
+    }
+
+    if (mode === 'Force') {
+        return (
+            <div className="h-full w-full relative">
+                <ForceDirectedGraph files={files} />
+            </div>
+        );
+    }
+
+    if (mode === 'Heatmap') {
+        return (
+            <div className="h-full w-full relative">
+                <HeatmapMatrix files={files} />
+            </div>
+        );
+    }
+
+    // For 2D and Tree modes, use React Flow
     return (
-        <div className="h-full w-full relative">
+        <div className="h-full w-full relative" style={{ background: '#000000' }}>
             <ReactFlow
                 nodes={nodes}
                 edges={edges}
@@ -269,7 +610,7 @@ const SemanticGraph: React.FC<SemanticGraphProps> = ({ files, clusters }) => {
                 defaultEdgeOptions={{ type: "straight" }}
                 proOptions={{ hideAttribution: true }}
             >
-                <Background color="#D7DAC8" gap={16} size={0.5} />
+                <Background color="#1a1a1a" gap={16} size={0.5} />
             </ReactFlow>
 
             {/* Confirmation Modal */}

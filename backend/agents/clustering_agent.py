@@ -26,7 +26,8 @@ class ClusteringAgent:
         self.vector_store = vector_store
         self._labels: Dict[str, int] = {}  # file_path -> cluster_label
         self._cluster_names: Dict[int, str] = {}  # cluster_id -> name
-        self._coords: Dict[str, Tuple[float, float]] = {}  # file_path -> (x, y)
+        self._coords_2d: Dict[str, Tuple[float, float]] = {}  # file_path -> (x, y)
+        self._coords_3d: Dict[str, Tuple[float, float, float]] = {}  # file_path -> (x, y, z)
         print("[CLUSTERING_AGENT] Initialized")
 
     def recluster(self) -> Dict[str, int]:
@@ -41,7 +42,8 @@ class ClusteringAgent:
         if len(paths) == 0:
             self._labels = {}
             self._cluster_names = {}
-            self._coords = {}
+            self._coords_2d = {}
+            self._coords_3d = {}
             return {}
 
         # 1. EMBEDDING NORMALIZATION (L2)
@@ -92,71 +94,98 @@ class ClusteringAgent:
                 print(f"    - {p.split('\\')[-1].split('/')[-1]}")
         print("===========================================\n")
 
-        # Generate 2D projections for visualization
+        # Generate 2D and 3D projections for different visualization modes
         try:
             coords_2d = ProjectionService.project_2d(embeddings)
-            self._coords = {
+            self._coords_2d = {
                 path: (float(coords_2d[i][0]), float(coords_2d[i][1]))
                 for i, path in enumerate(paths)
             }
+            
+            # Generate 3D coordinates for immersive flythrough
+            coords_3d = ProjectionService.project_3d(embeddings)
+            self._coords_3d = {
+                path: (float(coords_3d[i][0]), float(coords_3d[i][1]), float(coords_3d[i][2]))
+                for i, path in enumerate(paths)
+            }
+            print(f"[CLUSTERING_AGENT] Generated 2D and 3D projections for {len(paths)} files")
         except Exception as e:
             print(f"[CLUSTERING_AGENT] Projection failed: {e}")
             # Fallback layout
-            self._coords = {path: (float(i * 50), float(i % 5 * 50)) for i, path in enumerate(paths)}
+            self._coords_2d = {path: (float(i * 50), float(i % 5 * 50)) for i, path in enumerate(paths)}
+            self._coords_3d = {path: (float(i), float(i % 5), float(i // 5)) for i, path in enumerate(paths)}
 
         return self._labels
 
     def _generate_cluster_name(self, label: int, file_paths: list) -> str:
-        """Generate a human-readable cluster name from file contents."""
+        """Generate a human-readable cluster name from file contents and names."""
         
-        # Collect text from files in this cluster
+        # Strategy 1: Extract keywords from filenames (often most descriptive)
+        filename_words = []
+        for path in file_paths:
+            filename = path.split('\\')[-1].split('/')[-1].replace('.txt', '').replace('.pdf', '').replace('.docx', '')
+            # Split by underscore or space
+            parts = re.split(r'[_\s]+', filename)
+            filename_words.extend([p.lower() for p in parts if len(p) >= 3])
+        
+        # Strategy 2: Extract keywords from file content
         all_text = ""
-        # Limit to first 5 files to be fast, but read enough context
         for path in file_paths[:5]:
             text = self.vector_store.get_text(path)
             if text:
-                # Take first 1000 chars for keyword extraction
-                all_text += " " + text[:1000]
+                # Take first 2000 chars for better context
+                all_text += " " + text[:2000]
         
-        if not all_text.strip():
-             return f"Cluster_{label}"
-
-        # Tokenize and clean
-        # Simple regex for words
-        words = re.findall(r'\b[a-zA-Z]{3,}\b', all_text.lower())
+        # Extract words from content
+        content_words = re.findall(r'\b[a-zA-Z]{3,}\b', all_text.lower())
         
-        # Extended Stopwords List
+        # Minimal stopwords - keep domain-specific terms
         stop_words = {
-            "the", "and", "is", "in", "to", "of", "a", "an", "for", "on", "with", "as", "by", "at", 
-            "from", "about", "against", "between", "into", "through", "during", "before", "after", 
-            "above", "below", "to", "from", "up", "down", "in", "out", "on", "off", "over", "under", 
-            "again", "further", "then", "once", "here", "there", "when", "where", "why", "how", 
-            "all", "any", "both", "each", "few", "more", "most", "other", "some", "such", "no", 
-            "nor", "not", "only", "own", "same", "so", "than", "too", "very", "s", "t", "can", 
-            "will", "just", "don", "should", "now", "are", "was", "were", "have", "has", "had", 
-            "does", "did", "be", "been", "being", "this", "that", "these", "those", "it", "its",
-            "he", "she", "they", "them", "their", "what", "which", "who", "whom"
+            "the", "and", "is", "in", "to", "of", "a", "an", "for", "on", "with", "as", "by", "at",
+            "from", "this", "that", "are", "was", "were", "have", "has", "had", "will", "can", "but"
         }
         
-        # Filter keywords
-        keywords = [w for w in words if w not in stop_words]
+        # Combine filename and content keywords (filename words get priority)
+        all_keywords = []
         
-        if not keywords:
+        # Filename keywords (high priority - count them twice)
+        filename_keywords = [w for w in filename_words if w not in stop_words]
+        all_keywords.extend(filename_keywords)
+        all_keywords.extend(filename_keywords)  # Double weight
+        
+        # Content keywords
+        content_keywords = [w for w in content_words if w not in stop_words and len(w) > 3]
+        all_keywords.extend(content_keywords)
+        
+        if not all_keywords:
             return f"Cluster_{label}"
 
-        # Get top 2 most common words
-        common = Counter(keywords).most_common(2)
+        # Get top 2 most common meaningful words
+        common = Counter(all_keywords).most_common(3)
         
-        # Formulate name
+        # Filter out generic words that slipped through
+        generic = {'file', 'document', 'text', 'content', 'data', 'system', 'guide', 'tips'}
+        common = [(word, count) for word, count in common if word not in generic]
+        
         if not common:
-             return f"Cluster_{label}"
-             
-        # Example: "Machine_Learning" or "Italian_Cuisine"
+            return f"Cluster_{label}"
+        
+        # Take top 2
+        common = common[:2]
+        
+        # Take top 2
+        common = common[:2]
+        
+        # Formulate name with better capitalization
         name_parts = [word.capitalize() for word, count in common]
         folder_name = "_".join(name_parts)
         
         # Sanitize for filesystem safety
         folder_name = re.sub(r'[<>:"/\\|?*]', '', folder_name)
+        
+        # Ensure uniqueness if name is too short
+        if len(folder_name) < 3:
+            folder_name = f"{folder_name}_{label}"
         
         return folder_name
 
@@ -170,7 +199,11 @@ class ClusteringAgent:
 
     def get_coords(self, file_path: str) -> Tuple[float, float]:
         """Get 2D projection coordinates for a file."""
-        return self._coords.get(file_path, (0.0, 0.0))
+        return self._coords_2d.get(file_path, (0.0, 0.0))
+    
+    def get_coords_3d(self, file_path: str) -> Tuple[float, float, float]:
+        """Get 3D projection coordinates for a file."""
+        return self._coords_3d.get(file_path, (0.0, 0.0, 0.0))
 
     def get_all_labels(self) -> Dict[str, int]:
         """Get all file → cluster label mappings."""

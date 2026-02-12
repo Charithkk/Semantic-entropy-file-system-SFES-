@@ -79,13 +79,23 @@
 /* Cluster background */
 .cluster-bg {
   @apply border-2 border-dashed rounded-2xl;
-  pointer-events: none;
+  pointer-events: all;
+  transition: all 0.2s ease-out;
+}
+
+.cluster-bg.drop-target {
+  @apply border-4 border-solid;
+  border-color: #10b981 !important;
+  background-color: rgba(209, 250, 229, 0.25) !important;
+  transform: scale(1.02);
+  box-shadow: 0 8px 24px rgba(16, 185, 129, 0.2);
 }
 
 .cluster-label {
   @apply absolute top-2 left-1/2 -translate-x-1/2;
   @apply text-xs font-bold uppercase tracking-wide px-3 py-1.5 rounded-full;
   @apply bg-white border shadow-sm;
+  transition: all 0.2s ease-out;
 }
 
 /* Processing indicator pulse */

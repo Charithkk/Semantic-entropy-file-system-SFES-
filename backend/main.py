@@ -27,6 +27,7 @@ from watcher import FileWatcher
 from services.embedding_service import EmbeddingService
 from services.vector_store import VectorStore
 from services.file_service import FileService
+from services.conflict_service import ConflictService
 
 from agents.semantic_agent import SemanticAgent
 from agents.clustering_agent import ClusteringAgent
@@ -42,13 +43,14 @@ from models.file_metadata import FileMetadata, SEFSState
 # ============================================
 embedding_service = EmbeddingService()
 vector_store = VectorStore()
+conflict_service = ConflictService()
 
 # ============================================
 # Initialize Agents
 # ============================================
 semantic_agent = SemanticAgent(embedding_service, vector_store)
 clustering_agent = ClusteringAgent(vector_store)
-folder_agent = FolderAgent()
+folder_agent = FolderAgent(conflict_service)
 integrity_agent = IntegrityAgent()
 drift_agent = DriftAgent(embedding_service, vector_store)
 
@@ -61,6 +63,9 @@ ws_manager = WebSocketManager()
 # Processing lock to prevent concurrent pipeline runs
 # ============================================
 _processing_lock = asyncio.Lock()
+
+# Track which files have been organized (so we can auto-reorganize on content changes)
+_organized_files = set()
 
 
 async def process_file_event(file_path: str, event_type: str, extra: dict):
@@ -107,6 +112,17 @@ async def process_file_event(file_path: str, event_type: str, extra: dict):
                     print(f"[PIPELINE] File not stable yet (writing...), skipping: {file_path}")
                     return
 
+                # Check for semantic drift (only for modifications)
+                has_drifted = False
+                if event_type == "modified":
+                    has_drifted = drift_agent.check_drift(file_path)
+                    if has_drifted:
+                        print(f"[PIPELINE] ⚠️  Semantic drift detected!")
+                        await ws_manager.send_notification(
+                            f"Content changed: {Path(file_path).name} - recalculating...", 
+                            "info"
+                        )
+
                 # Step 2: Semantic Analysis (Extract Text + Embed)
                 print(f"[PIPELINE] Extracting semantics...")
                 success = semantic_agent.process_file(file_path)
@@ -122,19 +138,40 @@ async def process_file_event(file_path: str, event_type: str, extra: dict):
                 
                 labels = clustering_agent.recluster()
 
-                # Step 4: Organize files into folders
-                # Only move if we have meaningful clusters (>= 2 files usually)
-                if vector_store.count >= Config.MIN_CLUSTER_SIZE:
-                    print(f"[PIPELINE] Organizing folders...")
-                    
-                    cluster_names = {
-                        label: clustering_agent.get_cluster_name(label)
-                        for label in set(labels.values())
-                    }
-                    
-                    moved = folder_agent.organize_files(labels, cluster_names)
-                # Automatic organization is DISABLED for demo purposes.
-                # Files will be moved only when /api/organize is called.
+                # Step 4: Auto-reorganization for modified files with semantic drift
+                # If this file was previously organized AND has drifted, move it automatically
+                if event_type == "modified" and has_drifted and file_path in _organized_files:
+                    if vector_store.count >= Config.MIN_CLUSTER_SIZE:
+                        print(f"[PIPELINE] 🔄 Auto-reorganizing drifted file...")
+                        
+                        cluster_names = {
+                            label: clustering_agent.get_cluster_name(label)
+                            for label in set(labels.values())
+                        }
+                        
+                        # Organize just this one file
+                        moved = folder_agent.organize_files(
+                            {file_path: labels.get(file_path, -1)}, 
+                            cluster_names
+                        )
+                        
+                        if moved:
+                            new_path = list(moved.values())[0]
+                            semantic_agent.update_file_path(file_path, new_path)
+                            integrity_agent.mark_as_moved(file_path, new_path)
+                            _organized_files.discard(file_path)
+                            _organized_files.add(new_path)
+                            
+                            folder_agent.clear_move_flags()
+                            
+                            new_folder = os.path.basename(os.path.dirname(new_path))
+                            await ws_manager.send_notification(
+                                f"📁 Moved {Path(file_path).name} → {new_folder} (content changed)",
+                                "success"
+                            )
+                else:
+                    # New files or non-drifted files: wait for manual organization
+                    print(f"[PIPELINE] Clusters calculated. Ready to organize on demand.")
 
             # Step 5: Broadcast state
             print(f"[PIPELINE] Broadcasting state update...")
@@ -160,7 +197,13 @@ def build_state() -> dict:
         label = clustering_agent.get_label(path)
         cluster_name = clustering_agent.get_cluster_name(label)
         x, y = clustering_agent.get_coords(path)
+        x3d, y3d, z3d = clustering_agent.get_coords_3d(path)
         text = vector_store.get_text(path)
+        
+        # Get conflict resolution info
+        is_pinned = conflict_service.is_pinned(path)
+        pinned_folder = conflict_service.get_pinned_folder(path) or ""
+        bookmarks = conflict_service.get_bookmarks_for_file(path)
         
         file_meta = FileMetadata(
             file_name=os.path.basename(path),
@@ -171,9 +214,13 @@ def build_state() -> dict:
             cluster_name=cluster_name,
             x=x,
             y=y,
+            z=z3d,
             extension=Path(path).suffix,
             size_bytes=FileService.get_file_size(path),
-            text_preview=text[:200] if text else ""
+            text_preview=text[:200] if text else "",
+            is_pinned=is_pinned,
+            pinned_folder=os.path.basename(pinned_folder) if pinned_folder else "",
+            bookmarks=bookmarks
         )
         files.append(file_meta.model_dump())
 
@@ -302,11 +349,12 @@ async def organize_files_endpoint():
         # 3. MOVE FILES
         moved = folder_agent.organize_files(labels, cluster_names)
         
-        # 4. Update paths
+        # 4. Update paths and track organized files
         count = 0
         for old_path, new_path in moved.items():
             semantic_agent.update_file_path(old_path, new_path)
             integrity_agent.mark_as_moved(old_path, new_path)
+            _organized_files.add(new_path)  # Mark as organized for future drift tracking
             count += 1
             
             # Notify frontend of specific moves
@@ -371,6 +419,187 @@ async def rescan():
     state = build_state()
     await ws_manager.send_state_update(state)
     return {"status": "rescan complete", "files": vector_store.count}
+
+
+# ============================================
+# Conflict Resolution Endpoints
+# ============================================
+
+@app.post("/api/pin-file")
+async def pin_file(request: Request):
+    """Pin a file to its current folder."""
+    data = await request.json()
+    file_path = data.get("file_path")
+    folder = data.get("folder", os.path.dirname(file_path))
+    
+    if not file_path:
+        return {"success": False, "error": "No file_path provided"}
+    
+    success = conflict_service.pin_file(file_path, folder)
+    
+    if success:
+        state = build_state()
+        await ws_manager.send_state_update(state)
+        await ws_manager.send_notification(f"📌 Pinned {os.path.basename(file_path)}", "success")
+    
+    return {"success": success}
+
+
+@app.post("/api/unpin-file")
+async def unpin_file(request: Request):
+    """Unpin a file, allowing automatic moves."""
+    data = await request.json()
+    file_path = data.get("file_path")
+    
+    if not file_path:
+        return {"success": False, "error": "No file_path provided"}
+    
+    success = conflict_service.unpin_file(file_path)
+    
+    if success:
+        state = build_state()
+        await ws_manager.send_state_update(state)
+        await ws_manager.send_notification(f"🔓 Unpinned {os.path.basename(file_path)}", "success")
+    
+    return {"success": success}
+
+
+@app.post("/api/create-bookmark")
+async def create_bookmark(request: Request):
+    """Create a semantic bookmark."""
+    data = await request.json()
+    name = data.get("name")
+    files = data.get("files", [])
+    description = data.get("description", "")
+    color = data.get("color", "#3b82f6")
+    
+    if not name:
+        return {"success": False, "error": "Bookmark name required"}
+    
+    success = conflict_service.create_bookmark(name, files, description, color)
+    
+    if success:
+        state = build_state()
+        await ws_manager.send_state_update(state)
+        await ws_manager.send_notification(f"🔖 Created bookmark: {name}", "success")
+    
+    return {"success": success}
+
+
+@app.post("/api/add-to-bookmark")
+async def add_to_bookmark(request: Request):
+    """Add a file to an existing bookmark."""
+    data = await request.json()
+    bookmark_name = data.get("bookmark_name")
+    file_path = data.get("file_path")
+    
+    if not bookmark_name or not file_path:
+        return {"success": False, "error": "bookmark_name and file_path required"}
+    
+    success = conflict_service.add_to_bookmark(bookmark_name, file_path)
+    
+    if success:
+        state = build_state()
+        await ws_manager.send_state_update(state)
+    
+    return {"success": success}
+
+
+@app.post("/api/remove-from-bookmark")
+async def remove_from_bookmark(request: Request):
+    """Remove a file from a bookmark."""
+    data = await request.json()
+    bookmark_name = data.get("bookmark_name")
+    file_path = data.get("file_path")
+    
+    if not bookmark_name or not file_path:
+        return {"success": False, "error": "bookmark_name and file_path required"}
+    
+    success = conflict_service.remove_from_bookmark(bookmark_name, file_path)
+    
+    if success:
+        state = build_state()
+        await ws_manager.send_state_update(state)
+    
+    return {"success": success}
+
+
+@app.get("/api/bookmarks")
+async def get_bookmarks():
+    """Get all semantic bookmarks."""
+    return {"bookmarks": conflict_service.get_all_bookmarks()}
+
+
+@app.post("/api/record-manual-move")
+async def record_manual_move(request: Request):
+    """Record a manual file move as an override."""
+    data = await request.json()
+    file_path = data.get("file_path")
+    from_folder = data.get("from_folder")
+    to_folder = data.get("to_folder")
+    
+    if not all([file_path, from_folder, to_folder]):
+        return {"success": False, "error": "file_path, from_folder, and to_folder required"}
+    
+    conflict_service.record_manual_move(file_path, from_folder, to_folder)
+    
+    return {"success": True}
+
+
+@app.post("/api/move-file")
+async def move_file_physical(request: Request):
+    """Move a file to a different folder in the OS filesystem."""
+    data = await request.json()
+    file_path = data.get("file_path")
+    target_folder = data.get("target_folder")
+    
+    if not file_path or not target_folder:
+        return {"success": False, "error": "file_path and target_folder required"}
+    
+    try:
+        if not os.path.exists(file_path):
+            return {"success": False, "error": f"File not found: {file_path}"}
+        
+        # Ensure target folder is within SEFS_ROOT
+        root = Config.SEFS_ROOT
+        target_full_path = os.path.join(root, target_folder)
+        
+        if not target_full_path.startswith(root):
+            return {"success": False, "error": "Target folder must be within SEFS_ROOT"}
+        
+        # Create target folder if it doesn't exist
+        os.makedirs(target_full_path, exist_ok=True)
+        
+        # Get filename and construct new path
+        filename = os.path.basename(file_path)
+        new_path = os.path.join(target_full_path, filename)
+        
+        # Handle name collision
+        if os.path.exists(new_path):
+            stem = Path(filename).stem
+            ext = Path(filename).suffix
+            counter = 1
+            while os.path.exists(new_path):
+                new_path = os.path.join(target_full_path, f"{stem}_{counter}{ext}")
+                counter += 1
+        
+        # Move the file
+        import shutil
+        shutil.move(file_path, new_path)
+        
+        # Record as manual move
+        from_folder = os.path.basename(os.path.dirname(file_path))
+        conflict_service.record_manual_move(file_path, from_folder, target_folder)
+        
+        await ws_manager.send_notification(f"✅ Moved {filename} to {target_folder}", "success")
+        
+        return {"success": True, "new_path": new_path}
+        
+    except Exception as e:
+        print(f"[API] Error moving file: {e}")
+        import traceback
+        traceback.print_exc()
+        return {"success": False, "error": str(e)}
 
 
 # ============================================

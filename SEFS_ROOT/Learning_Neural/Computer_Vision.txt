@@ -1,0 +1,2 @@
+﻿Computer Vision Techniques
+Computer vision enables machines to interpret visual information. Core techniques include image classification, object detection, face recognition, and OCR.

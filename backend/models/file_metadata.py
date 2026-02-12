@@ -17,9 +17,13 @@ class FileMetadata(BaseModel):
     cluster_name: str = "unclustered"
     x: float = 0.0
     y: float = 0.0
+    z: float = 0.0
     extension: str = ""
     size_bytes: int = 0
     text_preview: str = ""
+    is_pinned: bool = False
+    pinned_folder: str = ""
+    bookmarks: List[str] = []
 
 
 class SEFSState(BaseModel):
